@@ -2436,7 +2436,6 @@ function xlBlock(btn){
     ${z&&z.on?`<div class="info">Activa · última sincronización: <b>${z.last?esc(fdt(z.last)):'pendiente'}</b><br>
       ${z.stats?`Escritas ${fmt(z.stats.escritas||0)} · traídas ${fmt(z.stats.importadas||0)} · borradas ${fmt((z.stats.borradas||0)+(z.stats.anuladas||0))}`:''}</div>
       ${z.err?`<div class="info bad" style="margin-top:8px">${esc(z.err)}</div>`:''}
-      ${z.grown?`<div class="info bad" style="margin-top:8px">La tabla CONSUMO ya pasa la fila 14469: si la tabla dinámica todavía usa el rango fijo A1:F14469, cambie su origen a <b>CONSUMO</b>.</div>`:''}
       ${z.filas>=19900?`<div class="info bad" style="margin-top:8px">La tabla llega a la fila ${fmt(z.filas)}: HOJA DIARIA solo lee hasta la 19988.</div>`:''}
       ${z.review&&z.review.length?`<div class="info bad" style="margin-top:8px"><b>${z.review.length} fila(s) del Excel por revisar</b> (no se pasaron a la app):<br>${z.review.slice(0,20).map(r=>(r.fila?'Fila '+r.fila+': ':'')+esc(r.motivo)+' — '+esc(r.txt)).join('<br>')}</div>`:''}
       <div class="stack" style="margin-top:10px"><button class="btn primary" onclick="xlNow()">Sincronizar Excel ahora</button>

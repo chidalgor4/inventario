@@ -312,7 +312,7 @@ const IC = {
 
 /* ---------- navegación ---------- */
 let view = 'home';
-let ui = { mod:(()=>{ try{ return localStorage.getItem('inv_mod')==='i'?'i':''; }catch(e){ return ''; } })(), q:'', filt:'all', mtipo:'e', mq:'', mdesde:'', mhasta:'', mlimit:80, cq:'', cfilt:'all' };
+let ui = { mod:(()=>{ try{ return localStorage.getItem('inv_mod')==='i'?'i':''; }catch(e){ return ''; } })(), q:'', filt:'all', sinCero:(()=>{ try{ return localStorage.getItem('inv_sin_cero')!=='0'; }catch(e){ return true; } })(), mtipo:'e', mq:'', mdesde:'', mhasta:'', mlimit:80, cq:'', cfilt:'all' };
 function go(v){ view = v; window.scrollTo(0,0); render(); }
 function renderNav(){
   const t = (id,label,icon) => `<button class="${view===id?'on':''}" onclick="go('${id}')">${IC[icon]}<span>${label}</span></button>`;
@@ -387,10 +387,12 @@ function filtProds(){
     if(q && !(x.p.d.toLowerCase().includes(q) || x.p.c.includes(q))) return false;
     if(ui.filt==='agot') return x.stock<=0;
     if(ui.filt==='bajo') return x.stock>0 && x.p.min>0 && x.stock<x.p.min;
+    if(ui.sinCero && !q && x.stock===0) return false;      // buscando por nombre o código sí aparecen
     if(['SC','LT','KG'].includes(ui.filt)) return x.p.u===ui.filt;
     return true;
   }).sort((a,b)=>a.p.d.localeCompare(b.p.d,'es'));
 }
+function sinCeroSet(v){ ui.sinCero = v; try{ localStorage.setItem('inv_sin_cero', v?'1':'0'); }catch(e){} render(); }
 function vProd(){
   const chip = (k,l) => `<button class="chip ${ui.filt===k?'on':''}" onclick="ui.filt='${k}';render()">${l}</button>`;
   const list = filtProds();
@@ -398,7 +400,8 @@ function vProd(){
   <div class="top"><div><h1>Productos</h1><small>${list.length} de ${S.productos.length}</small></div>
     ${isAdmin()?'<button class="btn ghost" style="min-height:42px;padding:8px 14px" onclick="openNewProd()">+ Nuevo</button>':''}</div>
   <div class="search"><input id="q" type="search" placeholder="Buscar por nombre o código" value="${esc(ui.q)}" oninput="ui.q=this.value;refreshList()">
-    <div class="chips">${chip('all','Todos')}${chip('agot','Agotados')}${chip('bajo','Bajo mínimo')}${chip('SC','Sacos')}${chip('LT','Litros')}${chip('KG','Kilos')}</div></div>
+    <div class="chips">${chip('all','Todos')}${chip('agot','Agotados')}${chip('bajo','Bajo mínimo')}${chip('SC','Sacos')}${chip('LT','Litros')}${chip('KG','Kilos')}</div>
+    <label style="display:flex;gap:8px;align-items:center;font-size:14px;padding:6px 2px"><input type="checkbox" ${ui.sinCero?'checked':''} onchange="sinCeroSet(this.checked)" style="width:20px;height:20px;padding:0;flex:none"> Ocultar productos con saldo cero</label></div>
   <div class="card list" id="plist">${list.length ? list.map(prodItem).join('') : '<div class="empty">No se encontraron productos.</div>'}</div>`;
 }
 function refreshList(){ const l = filtProds(); $('#plist').innerHTML = l.length ? l.map(prodItem).join('') : '<div class="empty">No se encontraron productos.</div>'; }
@@ -988,7 +991,7 @@ function ipPick(c){ ieg.c = c; $('#ip').value = iName(c); $('#ipl').innerHTML = 
 function saveIEgreso(otro){
   const q = +$('#iq').value, f = $('#if').value, e = $('#ie').dataset.v, d = $('#id').value;
   if(!ieg.c) return toast('Elige el producto de la lista'); if(!(q>0)) return toast('Escribe una cantidad mayor a 0'); if(!f) return toast('Elige la fecha'); if(!e) return toast('Elige el equipo de control');
-  const s = iStock(ieg.c); if(q > s && !confirm('El stock según la app es '+fmt(s)+' '+iUnit(ieg.c)+'. ¿Registrar igual?')) return;
+  const s = iStock(ieg.c); if(q > s) return sinStock(iName(ieg.c), q, s, iUnit(ieg.c));
   D.master.ind = D.master.ind || emptyInd(); D.master.ind.sal.push({id:uid(), f, c:ieg.c, q, doc:d, e, k:'i', ts:Date.now(), u:me()});
   ieg.f = f; ieg.e = e; ieg.d = d; save('master'); render(); toast('Egreso registrado');
   if(otro) openIEgreso(); else closeSheet(); }
@@ -1179,7 +1182,10 @@ function mvPreview(){
   if(mv.id){ const ex=(mv.t==='e'?S.entradas:S.salidas).find(m=>m.id===mv.id); if(ex) cur += (mv.t==='e'? -ex.q : ex.q); }
   info.innerHTML = `<div class="info">Stock actual: <b>${fmt(cur)} ${esc(x.p.u)}</b></div>`;
   const nuevo = cur + (mv.t==='e'?q:-q);
-  box.innerHTML = q ? `<div class="info ${nuevo<0?'bad':''}">Quedará en <b>${fmt(nuevo)} ${esc(x.p.u)}</b>${nuevo<0?' — la salida supera el stock disponible':''}</div>` : '';
+  box.innerHTML = q ? `<div class="info ${nuevo<0?'bad':''}">Quedará en <b>${fmt(nuevo)} ${esc(x.p.u)}</b>${nuevo<0?' — no se puede dar de baja por falta de stock':''}</div>` : '';
+}
+function sinStock(nombre, q, hay, u){
+  alert('FALTA DE STOCK\n\nNo se puede dar de baja '+nombre+'.\nStock disponible: '+fmt(hay)+' '+u+'\nQuieres sacar: '+fmt(q)+' '+u+'\n\nNo se guardó la salida.');
 }
 function saveMove(){
   const q = +$('#mq').value, f=$('#mf').value, doc = mv.t==='e' ? ($('#md') ? $('#md').value.trim() : '') : (mv.doc||'');
@@ -1189,7 +1195,11 @@ function saveMove(){
   if(!f) return toast('Selecciona la fecha');
   if(mv.t==='s' && !doc) return toast('Elige la piscina (PSC) o precría (PRE)');
   const x = calc().get(mv.c);
-  if(mv.t==='s' && !mv.id && q > x.stock && !confirm('La salida ('+fmt(q)+') supera el stock ('+fmt(x.stock)+'). ¿Registrar de todos modos?')) return;
+  if(mv.t==='s'){
+    const ex = mv.id ? S.salidas.find(m=>m.id===mv.id) : null, antes = ex && ex.c===mv.c ? ex.q : 0;   // al editar, la salida anterior no cuenta
+    const disp = Math.round((x.stock+antes)*1000)/1000;
+    if(q > disp && !(antes && q <= antes)) return sinStock(x.p.d, q, disp, x.p.u);
+  }
   const now = Date.now();
   if(mv.id){   // edición (solo administrador): se anula el original y se guarda la versión corregida, conservando el autor
     if(!needAdmin()) return;
@@ -1325,8 +1335,11 @@ function buildWorkbook(){
     const ws = XLSX.utils.aoa_to_sheet(rows); ws['!cols']=w.map(x=>({wch:x})); XLSX.utils.book_append_sheet(wb,ws,n); });
   return wb;
 }
+function ocultarCeros(wb){   // en la hoja Stock las filas con saldo cero quedan ocultas, no borradas (así se puede volver a importar)
+  const m = calc(); wb.Sheets['Stock']['!rows'] = [{},{},{}, ...S.productos.map(p=>m.get(p.c).stock===0 ? {hidden:true} : {})];
+}
 async function exportXLSX(){
-  try{ await loadXLSX(); const wb=buildWorkbook(); XLSX.writeFile(wb,'Inventario_'+todayISO()+'.xlsx'); toast('Excel generado'); }catch(e){ toast(e.message); }
+  try{ await loadXLSX(); const wb=buildWorkbook(); if(ui.sinCero) ocultarCeros(wb); XLSX.writeFile(wb,'Inventario_'+todayISO()+'.xlsx'); toast('Excel generado'); }catch(e){ toast(e.message); }
 }
 function download(name, blob){ const a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download=name; document.body.appendChild(a); a.click(); setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove();},500); }
 
@@ -2013,12 +2026,17 @@ function cargaFecha(v){ if(!carga || !RX_DT.test(v)) return; carga.fecha=v; carg
 function cargaHoja(n,v){ if(!carga) return; if(v) carga.sel.add(n); else carga.sel.delete(n); showCarga(); }
 function cargaDups(v){ if(!carga) return; carga.dups=!!v; showCarga(); }
 const cargaRows = () => carga.filas.filter(r=>carga.sel.has(r.hoja));
-const cargaOk = () => cargaRows().filter(r=>!r.e.length && (carga.dups || !r.dup));
+const cargaListas = () => cargaRows().filter(r=>!r.e.length && (carga.dups || !r.dup));
+function cargaSinStock(filas){   // productos cuyo total supera el stock: no se dan de baja
+  const m = calc(), tot = new Map(); filas.forEach(r=>tot.set(r.c,(tot.get(r.c)||0)+r.q));
+  return [...tot].map(([c,q])=>({c, q, s:m.get(c).stock})).filter(x=>Math.round((x.q-x.s)*1000)>0);
+}
+const cargaOk = () => { const L = cargaListas(), no = new Set(cargaSinStock(L).map(x=>x.c)); return L.filter(r=>!no.has(r.c)); };
 function showCarga(){
   const F = cargaRows(), ok = cargaOk(), HS = carga.filas.hojas.filter(x=>x.filas>0||x.ocultas>0), ocultas = HS.filter(x=>carga.sel.has(x.name)).reduce((a,x)=>a+x.ocultas,0), err = F.filter(r=>r.e.length), dup = F.filter(r=>r.dup), warn = F.filter(r=>!r.e.length&&r.w.length);
   const m = calc(), tot = new Map(); ok.forEach(r=>tot.set(r.c,(tot.get(r.c)||0)+r.q));
   const prods = [...tot.entries()].sort((a,b)=>pName(a[0]).localeCompare(pName(b[0]),'es'));
-  const negs = prods.filter(([c,q])=>m.get(c).stock-q<0).length;
+  const faltan = cargaSinStock(cargaListas());
   const fechas = [...new Set(ok.map(r=>r.f))].sort(), destinos = new Set(ok.map(r=>r.doc));
   openSheet(`<h2>Revisar carga de consumo</h2>
     <div style="color:var(--muted);font-size:14px">${esc(carga.nombre)} · ${F.length} consumos leídos${ocultas?` · <b>${ocultas} filas ocultas por filtro (no se suben)</b>`:''}</div>
@@ -2027,7 +2045,7 @@ function showCarga(){
       <span class="pill ok">${ok.length} salidas a registrar</span>${dup.length?`<span class="pill warn">${dup.length} posibles duplicadas</span>`:''}${warn.length?`<span class="pill warn">${warn.length} con aviso</span>`:''}${err.length?`<span class="pill bad">${err.length} con error (no se registran)</span>`:''}</div>
     <div class="row"><div class="field"><label>Fecha para filas sin fecha</label><input type="date" value="${esc(carga.fecha)}" max="${todayISO()}" onchange="cargaFecha(this.value)"></div>
       <div class="field"><label>Resumen</label><div class="info" style="margin:0">${fechas.length?esc(fechas.map(fdate).join(', ')):'—'} · ${destinos.size} destinos · ${prods.length} productos</div></div></div>
-    ${negs?`<div class="info bad">${negs} producto(s) quedarían con stock negativo. Revisa si falta registrar una entrada.</div>`:''}
+    ${faltan.length?`<div class="info bad"><b>No se pueden dar de baja por falta de stock</b> (estos productos no se registran):<br>${faltan.map(x=>esc(pName(x.c))+': pide '+fmt(x.q)+', hay '+fmt(x.s)+' '+esc(pUnit(x.c))).join('<br>')}<br>Registra la entrada y vuelve a subir el archivo.</div>`:''}
     <h3 style="font-size:15px;margin-top:6px">Total por producto</h3>
     <div class="tblwrap"><table class="tbl"><tr><th>Producto</th><th class="n">Sale</th><th class="n">Stock actual</th><th class="n">Quedará</th></tr>
       ${prods.map(([c,q])=>{ const s=m.get(c).stock, r=s-q; return `<tr><td>${esc(pName(c))}<br><span style="color:var(--muted)">${esc(c)}</span></td><td class="n">${fmt(q)} ${esc(pUnit(c))}</td><td class="n">${fmt(s)}</td><td class="n ${r<0?'neg':''}">${fmt(r)}</td></tr>`; }).join('')}</table></div>

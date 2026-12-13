@@ -713,6 +713,17 @@ function lnAdd(){
   mv.lines.push({c:'', q:''}); lnPaint(); const k = mv.lines.length-1; const el = $('#lp'+k); if(el){ el.focus(); el.scrollIntoView({block:'center'}); }
 }
 function lnDel(i){ mv.lines.splice(i,1); if(!mv.lines.length) mv.lines.push({c:'',q:''}); lnPaint(); }
+const guiaKey = d => String(d||'').toUpperCase().replace(/[^A-Z0-9]/g,'').replace(/^0+/,'');   // "001-234", "001 234" y "1234" son la misma guía
+function guiaRepetida(doc, lines){   // ingreso ya registrado con esta guía y alguno de estos productos
+  const k = guiaKey(doc); if(!/\d/.test(k)) return null;   // vacío o "S/N": no es un número de guía
+  const ents = ING().ents, mias = new Set(mv.old), prev = ents.filter(e=>mias.has(e.id));
+  for(const l of lines){
+    if(prev.some(e=>e.c===l.c && guiaKey(e.doc)===k)) continue;   // al modificar: ya era de este mismo ingreso
+    const e = ents.find(x=>!mias.has(x.id) && x.c===l.c && guiaKey(x.doc)===k);
+    if(e) return e;
+  }
+  return null;
+}
 function saveIngreso(){
   if(!od().user) return toast('Inicia sesión para registrar');
   const f = $('#mf').value, doc = $('#md').value.trim();
@@ -725,6 +736,8 @@ function saveIngreso(){
   }
   if(!ls.length) return toast('Agrega al menos un producto');
   if(ls.length>ING_MAX) return toast('Máximo '+ING_MAX+' productos por guía');
+  const rep = guiaRepetida(doc, ls);
+  if(rep) return alert('GUÍA DUPLICADA\n\nLa guía '+rep.doc+' ya tiene ingresado '+ING().name(rep.c)+': '+fmt(rep.q)+' '+ING().unit(rep.c)+' el '+fdate(rep.f)+', registrado por '+userName(rep.u)+'.\n\nNo se guardó el ingreso.');
   const now = Date.now(), g = mv.g || uid();
   if(mv.id){   // modificación del ingreso completo (solo administrador)
     if(!needAdmin()) return;

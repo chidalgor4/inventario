@@ -438,10 +438,10 @@ function openNewProd(){ if(!needAdmin()) return; openSheet(prodForm(null)); }
 function openEditProd(c){ if(!needAdmin()) return; openSheet(prodForm(D.master.productos.find(p=>p.c===c))); }
 function saveProd(old){
   if(!needAdmin()) return;
-  const c=$('#fc').value.trim(), d=$('#fd').value.trim().toUpperCase(), u=$('#fu').value, i=+$('#fi').value||0;
+  const c=old||xCode($('#fc').value), d=$('#fd').value.trim().toUpperCase(), u=$('#fu').value, i=+$('#fi').value||0;
   if(!c||!d) return toast('Completa código y descripción');
   if(old){ const p=D.master.productos.find(p=>p.c===old); Object.assign(p,{d,u,i,ts:Date.now()}); }
-  else { if(D.master.productos.some(p=>p.c===c)) return toast('Ese código ya existe'); delete D.master.del['p:'+c]; D.master.productos.push({c,d,u,i,min:0,ts:Date.now()}); }
+  else { if(D.master.productos.some(p=>xCode(p.c)===c)) return toast('Ese código ya existe'); delete D.master.del['p:'+c]; D.master.productos.push({c,d,u,i,min:0,ts:Date.now()}); }
   save('master'); closeSheet(); render(); toast('Producto guardado');
 }
 function delProd(c){
@@ -2256,8 +2256,9 @@ async function autoSync(manual){
    Excel de Microsoft Graph: nunca se sube el archivo, así no se tocan fórmulas, tablas ni otras hojas.
    Cada salida se identifica por fecha|código|piscina|cantidad y se compara por CONTEO contra la
    última sincronización (base): solo se copia lo que cambió, y lo que aparece en ambos lados se une.
-   En la hoja CONSUMO se escriben solo A (FECHA), C (NOMBRE), D (CANTIDAD) y E (PISCINA).          */
-const XL = {file:'NUBE.xlsx', table:'CONSUMO', sheet:'CONSUMO', codigos:'CODIGO', state:'sync-consumo-nube.json',
+   En la hoja CONSUMO se escriben solo A (FECHA), C (NOMBRE), D (CANTIDAD) y E (PISCINA).
+   Los productos de la app que falten en CODIGOS se agregan en sus filas libres (A a D).          */
+const XL = {file:'NUBE.xlsx', table:'CONSUMO', sheet:'CONSUMO', codigos:'CODIGO', codSheet:'CODIGOS', state:'sync-consumo-nube.json',
   corte:'2026-11-09', user:'excel@nube.xlsx', B:"=VLOOKUP([@NOMBRE],CODIGOS!$B$2:$C$1100,2,FALSE)"};
 const XL_KEY = 'inv_gambirasi_xl';
 const xlLocal = () => { try{ return JSON.parse(localStorage.getItem(XL_KEY)||'null'); }catch(e){ return null; } };
@@ -2286,7 +2287,12 @@ function appMulti(corte){   // salidas de la app (de todos los usuarios) desde e
   S.salidas.forEach(s=>{ if(s.f<corte || !(s.q>0)) return; const k=xKey(s.f,xCode(s.c),xPisc(s.doc),s.q); (A[k]=A[k]||[]).push(s); });
   return A;
 }
-const sigOf = A => xHash(Object.keys(A).sort().map(k=>k+'#'+A[k].length).join(';'));
+const sigOf = (A, P) => xHash(Object.keys(A).sort().map(k=>k+'#'+A[k].length).join(';')+'|'+P.map(p=>p.c+':'+p.d).sort().join(';'));
+function medidaXL(p){   // la MEDIDA tal como se escribe en CODIGOS
+  if(p.u!=='SC') return ({KG:'KILOS', LT:'LITROS', UND:'UNIDAD'})[p.u] || p.u;
+  const n = xName(p.d), lb = n.match(/(\d+)\s*LBS?\b/);
+  return n.startsWith('BAL') ? 'SACO '+(lb ? lb[1] : 55)+'LBS' : 'SACOS';
+}
 const wait = ms => new Promise(r=>setTimeout(r,ms));
 async function gx(path, opt){   // Graph con reintentos cuando el libro está ocupado o hay demasiadas llamadas
   for(let i=0;;i++){
@@ -2310,7 +2316,7 @@ async function excelSync(manual){
     if(Z.corte!==XL.corte){ Z.corte = XL.corte; Z.inicio = 0; }                    // el corte cambió: se vuelve a ubicar la primera fila
     const fm = await graph(ip(XL.file)+'?$select=id,lastModifiedDateTime,cTag');
     if(!fm){ Z.err = 'No se encontró '+XL.file+' en la carpeta de la app.'; await xlSaveState(Z, st.meta); return; }
-    const A0 = appMulti(Z.corte), sigA = sigOf(A0);
+    const A0 = appMulti(Z.corte), sigA = sigOf(A0, S.productos);
     if(!manual && fm.cTag===Z.ctag && sigA===Z.sigA && !Z.err) return;            // nada cambió en ningún lado
     if(Z.lock && Z.lock.until>Date.now() && Z.lock.by!==devId()) return;          // otro equipo está sincronizando
     Z.lock = {by:devId(), until:Date.now()+240000};
@@ -2325,6 +2331,20 @@ async function excelSync(manual){
     // CODIGOS: nombre exacto ↔ código
     const cod = await get("/tables('"+XL.codigos+"')/range?$select=values"), n2c = {}, c2n = {};
     (cod.values||[]).slice(1).forEach(r=>{ const nm=String(r[1]??''), c=xCode(r[2]||r[0]); if(!nm||!c) return; const k=xName(nm); if(!n2c[k]) n2c[k]=c; if(!c2n[c]) c2n[c]=nm; });
+
+    // productos de la app que aún no están en CODIGOS: se agregan debajo del último (filas libres de la tabla)
+    const filas = cod.values||[], prodsApp = S.productos.slice(), nuevos = [], sinCrear = [];
+    const usados = new Set(filas.slice(1).flatMap(r=>[xCode(r[0]), xCode(r[2])]));
+    let ult = filas.length; while(ult>1 && filas[ult-1].every(v=>v===''||v==null)) ult--;
+    for(const p of prodsApp){
+      const c = xCode(p.c), nm = xName(p.d); if(!c || !nm || usados.has(c)) continue;
+      if(n2c[nm]){ sinCrear.push({fila:0, motivo:'No se creó el '+c+' en CODIGOS: ese nombre ya lo tiene el código '+n2c[nm], txt:nm}); continue; }
+      const row = [c, nm, c, medidaXL(p)]; let fila = 0;
+      if(ult<filas.length){ fila = ++ult;
+        await gx(W+"/worksheets('"+XL.codSheet+"')/range(address='A"+fila+":D"+fila+"')", {method:'PATCH', headers:hj, body:JSON.stringify({numberFormat:[['@','@','@','@']], values:[row]})});
+      } else await gx(W+"/tables('"+XL.codigos+"')/rows/add", {method:'POST', headers:hj, body:JSON.stringify({values:[row]})});
+      usados.add(c); n2c[nm] = c; c2n[c] = nm; nuevos.push({t:Date.now(), a:'codigo', fila, k:c});
+    }
     try{ localStorage.setItem('inv_codigos', JSON.stringify(c2n)); }catch(e){}   // nombres exactos de CODIGOS para el reporte formato CORREO
 
     // filas de CONSUMO desde el corte
@@ -2372,7 +2392,7 @@ async function excelSync(manual){
     });
 
     // escribir en Excel: primero se vacían filas, luego se llenan filas preparadas (o se agregan al final de la tabla)
-    const log = [], now = Date.now();
+    const log = [...nuevos], now = Date.now();
     for(const x of toClear){
       await gx(W+rng('A'+x.fila,'A'+x.fila), {method:'PATCH', headers:hj, body:JSON.stringify({values:[['']]})});
       await gx(W+rng('C'+x.fila,'E'+x.fila), {method:'PATCH', headers:hj, body:JSON.stringify({values:[['','','']]})});
@@ -2412,13 +2432,13 @@ async function excelSync(manual){
     const fm2 = await graph(ip(XL.file)+'?$select=id,lastModifiedDateTime,cTag');
     skipped.forEach(s=>{ const kk=s.k; base[kk]=(base[kk]||1)-1; if(!base[kk]) delete base[kk]; });
     const A1 = appMulti(Z.corte), ids = {}; Object.keys(A1).forEach(k=>A1[k].forEach(s=>{ ids[s.id]=k; }));
-    Object.assign(Z, {base, ids, mod:fm2.lastModifiedDateTime, ctag:fm2.cTag, sigA:sigOf(A1), lock:null, last:Date.now(), err:'',
-      grown: Z.grown || grown || last>14469, filas:last, review:[...review, ...skipped.map(s=>({fila:0, motivo:s.motivo, txt:s.k.replace(/\|/g,' · ')}))],
+    Object.assign(Z, {base, ids, mod:fm2.lastModifiedDateTime, ctag:fm2.cTag, sigA:sigOf(A1, prodsApp), lock:null, last:Date.now(), err:'',
+      grown: Z.grown || grown || last>14469, filas:last, review:[...sinCrear, ...review, ...skipped.map(s=>({fila:0, motivo:s.motivo, txt:s.k.replace(/\|/g,' · ')}))],
       stats:{escritas:(Z.stats.escritas||0)+toWrite.length-skipped.length, importadas:(Z.stats.importadas||0)+toImport.length, borradas:(Z.stats.borradas||0)+toClear.length, anuladas:(Z.stats.anuladas||0)+toDrop.length},
       log:[...Z.log, ...log].slice(-300)});
     await xlSaveState(Z, st.meta);
     if(appChanged) await syncMaster(true);
-    if(manual) toast('Excel: '+(toWrite.length-skipped.length)+' escritas, '+toImport.length+' traídas, '+(toClear.length+toDrop.length)+' borradas');
+    if(manual) toast('Excel: '+(nuevos.length?nuevos.length+' códigos nuevos, ':'')+(toWrite.length-skipped.length)+' escritas, '+toImport.length+' traídas, '+(toClear.length+toDrop.length)+' borradas');
   }catch(e){
     if(H){ try{ await graph(W+'/closeSession', {method:'POST', headers:H}); }catch(x){} }
     try{ const s2 = await xlLoadState(); if(s2.z){ s2.z.err = 'Excel: '+e.message; s2.z.lock = null; await xlSaveState(s2.z, s2.meta); } }catch(x){}
@@ -2445,7 +2465,7 @@ async function xlNow(){ await excelSync(true); render(); }
 function xlBlock(btn){
   const z = xlLocal();
   return `<div class="set-block"><h3>Hoja CONSUMO de ${esc(XL.file)}</h3>
-    <p style="font-size:14px">Cada salida desde el <b>${esc(fdate(XL.corte))}</b> (incluidas devoluciones, con PISCINA "N/A") se escribe sola en la hoja CONSUMO, y lo que se escriba a mano en esa hoja entra a la app como salida de <b>Archivo Excel (manual)</b>. Solo se llenan FECHA, NOMBRE, CANTIDAD y PISCINA; las fórmulas y las demás hojas no se tocan.</p>
+    <p style="font-size:14px">Cada salida desde el <b>${esc(fdate(XL.corte))}</b> (incluidas devoluciones, con PISCINA "N/A") se escribe sola en la hoja CONSUMO, y lo que se escriba a mano en esa hoja entra a la app como salida de <b>Archivo Excel (manual)</b>. Solo se llenan FECHA, NOMBRE, CANTIDAD y PISCINA. Los productos que crees en la app se agregan solos en la pestaña CODIGOS. Las fórmulas y las demás hojas no se tocan.</p>
     ${z&&z.on?`<div class="info">Activa · última sincronización: <b>${z.last?esc(fdt(z.last)):'pendiente'}</b><br>
       ${z.stats?`Escritas ${fmt(z.stats.escritas||0)} · traídas ${fmt(z.stats.importadas||0)} · borradas ${fmt((z.stats.borradas||0)+(z.stats.anuladas||0))}`:''}</div>
       ${z.err?`<div class="info bad" style="margin-top:8px">${esc(z.err)}</div>`:''}
